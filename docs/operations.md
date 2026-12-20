@@ -561,6 +561,21 @@ never scheduled or on pull requests), with the same repository secrets as the
 reference corridor job: `CORRIDOR_SIGNER_SECRET` (a funded testnet account used
 only for this) and `REFERENCE_DISTRIBUTION_SECRET`.
 
+### `corridor doctor` — checking a machine's setup
+
+Run `pnpm cli doctor` after filling in the environment, and `pnpm cli doctor --live`
+before a first payment. It is read-only and exits 1 if any line says FAIL.
+
+- **WARN** is a variable left unset that only some commands need, such as
+  `CORRIDOR_SIGNER_SECRET` on a machine that never pays.
+- It checks the environment of the process. `.env.local` is not loaded for you:
+  in bash, `set -a; . ./.env.local; set +a` first.
+- `--live` expects testnet. Add `--network public` for a mainnet setup; an
+  endpoint that serves the other network is a FAIL.
+
+This is not `scripts/reference-anchor.sh doctor`, which checks the self-hosted
+reference anchor.
+
 ### `corridor canary --write` — recording the proof it earns
 
 ```bash

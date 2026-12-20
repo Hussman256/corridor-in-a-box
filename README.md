@@ -49,6 +49,7 @@ pnpm test               # vitest: engine, manifest, money, sep31, stellar, …
 pnpm example            # run a payment end-to-end (mocked anchor + settle)
 pnpm example:plan-and-pay   # quote three mock anchors, rank them, pay the best one
 pnpm mock:anchor        # scriptable local SEP-1/10/12/31/38 anchor (stall, KYC reject, refund, …): the quickest full corridor
+pnpm cli doctor --live  # check Node, manifests, env vars, Horizon, RPC and Postgres
 pnpm cli plan corridors/reference.corridor.yaml   # offline pre-flight / liveness check
 pnpm cli diff old.corridor.yaml new.corridor.yaml # what changed; exits 3 if security-critical
 pnpm cli routes --amount 100 --to NGN --country NG # what the planner would offer, and why; sends nothing

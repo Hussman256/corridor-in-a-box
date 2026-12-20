@@ -10,6 +10,7 @@
 //   corridor breaker  status [corridorId]
 //   corridor breaker  reset <corridorId> --reason "…"
 //   corridor routes   --amount <amount> --to <asset> --country <CC> [--network <testnet|public>] [--offline] [--json]
+//   corridor doctor   [--live [--network <testnet|public>]]
 //
 // `plan` is the cheap pre-flight: it tells you whether a corridor is actually
 // runnable (does the dest anchor expose SEP-31? a SEP-38 quote server?) before
@@ -26,6 +27,9 @@
 // `breaker` is the other end: when a lane has halted itself, someone has to look
 // at why and then say so in writing before it will take money again. See
 // docs/operations.md.
+//
+// `doctor` checks this machine's setup: Node, the manifests, the environment and,
+// with --live, that Horizon, RPC and Postgres answer. See ./doctor.ts.
 
 import { loadCorridor, type Corridor } from "@corridor/manifest";
 import { isSettleableAmount } from "@corridor/types";
@@ -56,6 +60,7 @@ import {
   loadAndValidateProfile,
   parseProfileArgs,
 } from "./profile.js";
+import { doctorCommand } from "./doctor.js";
 import { diffCorridors, formatCorridorDiff, hasCriticalChange } from "./diff";
 import { formatLintResult, lintCorridor } from "./lint";
 import { buildPlan, formatPlan, parsePlanArgs, type Plan, type PlanArgs } from "./plan.js";
@@ -73,6 +78,7 @@ const USAGE = [
   "       corridor diff <old.corridor.yaml> <new.corridor.yaml>",
   "       corridor profile validate <file.json> [--json]",
   "       corridor routes --amount <amount> --to <asset> --country <CC> [--from <asset>] [--labels …] [--network testnet|public] [--dir <dir>] [--offline] [--json]",
+  "       corridor doctor [--live [--network testnet|public]]",
   '       corridor breaker <status [corridorId] | reset <corridorId> --reason "…">',
   "       corridor new <domain> [--from-registry] [--source-asset <asset>] [--network <public|testnet>] [--out <file>] [--allow-not-runnable]",
   "       corridor new --from-registry <domain> [options]",
@@ -99,6 +105,7 @@ async function main(argv: string[]): Promise<number> {
   if (cmd === "new") return newCommand(argv.slice(1));
   if (cmd === "profile") return profileCommand(argv.slice(1));
   if (cmd === "routes") return routesCommand(argv.slice(1));
+  if (cmd === "doctor") return doctorCommand(argv.slice(1));
   if (cmd === "diff") return diffCommand(argv.slice(1));
   if (!cmd || (cmd !== "validate" && cmd !== "plan" && cmd !== "lint" && cmd !== "canary")) {
     console.error(USAGE);

@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — `corridor doctor` (#1033)
+
+- `corridor doctor` prints a PASS / WARN / FAIL checklist of the Node version, the manifests and the environment, never a secret's value, and exits 1 on any FAIL. `--live` also contacts Horizon and Soroban RPC, checking each serves `--network` (default testnet), and Postgres when `DATABASE_URL` is set.
+- An empty `HORIZON_URL`, `SOROBAN_RPC_URL` or `STELLAR_NETWORK_PASSPHRASE` now counts as unset for `corridor canary`.
+
 ### Added — threat model for signed receipts (#956)
 
 - `docs/threat-model.md` section 3.6 covers forgery, key compromise, replay, griefing and oracle manipulation for receipts, each marked mitigated, open or accepted.

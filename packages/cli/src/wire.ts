@@ -54,6 +54,32 @@ interface DeploymentConfig {
   attester?: string | null;
 }
 
+export interface StellarEndpoints {
+  readonly horizonUrl: string;
+  readonly rpcUrl: string;
+  readonly networkPassphrase: string;
+}
+
+/** The endpoints a network resolves to: the environment, then the deployment, then SDF's. */
+export function stellarEndpoints(
+  network: "public" | "testnet",
+  env: NodeJS.ProcessEnv = process.env,
+): StellarEndpoints {
+  const cfg = (deploymentsData as Record<string, DeploymentConfig>)[network];
+  return {
+    horizonUrl:
+      env.HORIZON_URL ||
+      (network === "public"
+        ? "https://horizon.stellar.org"
+        : "https://horizon-testnet.stellar.org"),
+    rpcUrl: env.SOROBAN_RPC_URL || cfg?.rpcUrl || "https://soroban-testnet.stellar.org",
+    networkPassphrase:
+      env.STELLAR_NETWORK_PASSPHRASE ||
+      cfg?.networkPassphrase ||
+      (network === "public" ? Networks.PUBLIC : Networks.TESTNET),
+  };
+}
+
 export interface DoctorOptions {
   scriptPath?: string;
   skipDoctor?: boolean;
@@ -199,18 +225,11 @@ export function createRegistryRouteResolver(
   const deployments = deploymentsData as Record<string, DeploymentConfig>;
   const cfg = deployments[network];
 
-  const rpcUrl =
-    opts.rpcUrl ??
-    process.env.SOROBAN_RPC_URL ??
-    cfg?.rpcUrl ??
-    "https://soroban-testnet.stellar.org";
+  const endpoints = stellarEndpoints(network);
+  const rpcUrl = opts.rpcUrl ?? endpoints.rpcUrl;
   const contractId =
     opts.contractId ?? process.env.REGISTRY_CONTRACT_ID ?? cfg?.registry ?? undefined;
-  const networkPassphrase =
-    opts.networkPassphrase ??
-    process.env.STELLAR_NETWORK_PASSPHRASE ??
-    cfg?.networkPassphrase ??
-    (network === "public" ? Networks.PUBLIC : Networks.TESTNET);
+  const networkPassphrase = opts.networkPassphrase ?? endpoints.networkPassphrase;
 
   let attestationSource: AttestationSource;
   if (contractId) {
@@ -320,11 +339,7 @@ export function wireCorridorDeps(
     throw new Error("missing required env var CORRIDOR_SIGNER_SECRET");
   }
   const horizonUrl =
-    opts.horizonUrl ??
-    process.env.HORIZON_URL ??
-    (corridor.settlement.network === "public"
-      ? "https://horizon.stellar.org"
-      : "https://horizon-testnet.stellar.org");
+    opts.horizonUrl ?? stellarEndpoints(corridor.settlement.network).horizonUrl;
 
   const signer = LocalKeypairSigner.fromSecret(secret);
   const adapter = new Sep31Adapter(corridor, { sep10: new StellarSep10Signer(signer) });

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { InMemoryIdempotencyStore } from "@corridor/engine";
 import type { BreakerRecord, RunResult, SettlementRequest } from "@corridor/engine";
+import { Keypair } from "@stellar/stellar-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   liveness,
@@ -29,6 +30,12 @@ import {
   formatBreakerTable,
   parseBreakerArgs,
 } from "../packages/cli/src/breaker";
+import {
+  formatDoctor,
+  parseDoctorArgs,
+  runDoctor,
+  type DoctorDeps,
+} from "../packages/cli/src/doctor";
 import { categorize, diffCorridors, formatCorridorDiff } from "../packages/cli/src/diff";
 import {
   compareManifestToToml,
@@ -1255,6 +1262,162 @@ describe("corridor diff (#1040)", () => {
       const r = run(["diff", PROVEN]);
       expect(r.status).toBe(2);
       expect(r.stderr).toContain("usage: corridor diff");
+    });
+  });
+});
+
+describe("corridor doctor (#1033)", () => {
+  // Generated for this file; the account was never funded on any network.
+  const SEED = Keypair.random().secret();
+  const TESTNET = "Test SDF Network ; September 2015";
+  const CLEAN = {
+    CORRIDORS_DIR: "",
+    CORRIDOR_SIGNER: "",
+    CORRIDOR_SIGNER_SECRET: "",
+    HORIZON_URL: "",
+    SOROBAN_RPC_URL: "",
+    STELLAR_NETWORK_PASSPHRASE: "",
+    CORRIDOR_API_KEYS: "",
+  };
+
+  describe("exit codes (spawned CLI, offline)", () => {
+    it("exits 0 with warnings when nothing is set", () => {
+      const r = run(["doctor"], CLEAN);
+      expect(r.stdout).toMatch(/^PASS {2}Node\.js/m);
+      expect(r.stdout).toMatch(/^PASS {2}manifests .*valid in corridors$/m);
+      expect(r.stdout).toMatch(/^WARN {2}CORRIDOR_SIGNER_SECRET/m);
+      expect(r.stdout).toMatch(/^WARN {2}DATABASE_URL/m);
+      expect(r.stdout).toContain("0 failed");
+      expect(r.stdout).toContain("add --live");
+      expect(r.status).toBe(0);
+    });
+
+    it("exits 1 and names an invalid manifest", () => {
+      const r = run(["doctor"], { ...CLEAN, CORRIDORS_DIR: "tests/fixtures" });
+      expect(r.stdout).toMatch(/^FAIL {2}manifests +invalid\.corridor\.yaml: /m);
+      expect(r.status).toBe(1);
+    });
+
+    it("never prints a secret", () => {
+      const r = run(["doctor"], {
+        ...CLEAN,
+        CORRIDOR_SIGNER_SECRET: SEED,
+        DATABASE_URL: "postgres://user:hunter2@db.invalid/x",
+        CORRIDOR_API_KEYS: "acme:1:topsecret",
+        SOROBAN_RPC_URL: "https://me:pw123@rpc.invalid/v1/apikey456?token=tok789",
+      });
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain("https://rpc.invalid)");
+      for (const secret of [SEED, "hunter2", "topsecret", "pw123", "apikey456", "tok789"]) {
+        expect(r.stdout + r.stderr).not.toContain(secret);
+      }
+    });
+
+    it("exits 2 on a bad argument", () => {
+      expect(run(["doctor", "--nope"]).status).toBe(2);
+    });
+  });
+
+  it("parses its options", () => {
+    expect(parseDoctorArgs([])).toEqual({
+      ok: true,
+      value: { live: false, network: "testnet" },
+    });
+    expect(parseDoctorArgs(["--live", "--network", "public"])).toEqual({
+      ok: true,
+      value: { live: true, network: "public" },
+    });
+    expect(parseDoctorArgs(["--live", "--network"]).ok).toBe(false);
+    expect(parseDoctorArgs(["--network=public"]).ok).toBe(false);
+  });
+
+  const offline = async (env: NodeJS.ProcessEnv, deps: DoctorDeps = {}) =>
+    formatDoctor(await runDoctor({ live: false, network: "testnet" }, { ...deps, env }));
+
+  it("fails an old Node, a bad seed, a bad URL and a missing manifest directory", async () => {
+    const out = await offline(
+      {
+        CORRIDORS_DIR: "no-such-dir",
+        CORRIDOR_SIGNER_SECRET: "SNOPE",
+        HORIZON_URL: "horizon",
+      },
+      { nodeVersion: "20.11.0" },
+    );
+    expect(out).toMatch(/FAIL {2}Node\.js/);
+    expect(out).toMatch(/FAIL {2}manifests .*no-such-dir/);
+    expect(out).toMatch(/FAIL {2}CORRIDOR_SIGNER_SECRET/);
+    expect(out).toMatch(/FAIL {2}HORIZON_URL/);
+    expect(out).not.toContain("SNOPE");
+  });
+
+  it("needs Vault's settings, not a seed, with CORRIDOR_SIGNER=vault", async () => {
+    const env = { CORRIDOR_SIGNER: "vault", VAULT_ADDR: "https://vault.invalid" };
+    expect(await offline(env)).toMatch(
+      /FAIL {2}signer .*needs VAULT_TOKEN, VAULT_TRANSIT_KEY/,
+    );
+    expect(await offline({ ...env, VAULT_TOKEN: "t", VAULT_TRANSIT_KEY: "k" })).toMatch(
+      /PASS {2}signer/,
+    );
+  });
+
+  describe("--live", () => {
+    /** Horizon and RPC on `passphrase`; Horizon is a GET, RPC a POST. */
+    const stellar =
+      (passphrase: string, health = "healthy"): typeof fetch =>
+      async (_url, init) => {
+        if (!init?.body) {
+          return Response.json({ network_passphrase: passphrase, history_latest_ledger: 42 });
+        }
+        const { method } = JSON.parse(String(init.body)) as { method: string };
+        return Response.json({
+          result:
+            method === "getHealth" ? { status: health, latestLedger: 43 } : { passphrase },
+        });
+      };
+    const check = async (deps: DoctorDeps, network: "testnet" | "public" = "testnet") =>
+      formatDoctor(await runDoctor({ live: true, network }, { env: {}, ...deps }));
+
+    it("passes endpoints that answer for the network, and skips Postgres when unset", async () => {
+      const out = await check({ fetch: stellar(TESTNET) });
+      expect(out).toMatch(/PASS {2}Horizon .*ledger 42/);
+      expect(out).toMatch(/PASS {2}Soroban RPC .*ledger 43/);
+      expect(out).not.toContain("Postgres");
+    });
+
+    it("fails endpoints on the wrong network, and an unhealthy RPC", async () => {
+      const wrong = await check({ fetch: stellar(TESTNET) }, "public");
+      expect(wrong).toMatch(/FAIL {2}Horizon .*not public/);
+      expect(wrong).toMatch(/FAIL {2}Soroban RPC .*not public/);
+      const sick = await check({ fetch: stellar(TESTNET, "behind") });
+      expect(sick).toMatch(/FAIL {2}Soroban RPC .*behind/);
+    });
+
+    it("reports why a connection failed", async () => {
+      const out = await check({
+        env: { DATABASE_URL: "postgres://u:hunter2@db.invalid/x" },
+        fetch: async () => {
+          throw new TypeError("fetch failed", { cause: new Error("ENOTFOUND horizon") });
+        },
+        pingDatabase: async () => {
+          throw Object.assign(new AggregateError([]), { code: "ECONNREFUSED" });
+        },
+      });
+      expect(out).toMatch(/FAIL {2}Horizon .*ENOTFOUND/);
+      expect(out).toMatch(/FAIL {2}Postgres .*ECONNREFUSED/);
+      expect(out).not.toContain("hunter2");
+    });
+
+    it("does not pass a server that answers with something else", async () => {
+      const out = await check({ fetch: async () => new Response("<html>") });
+      expect(out).toMatch(/FAIL {2}Horizon .*not like a Stellar endpoint/);
+    });
+
+    it("pings the database it was given", async () => {
+      const pingDatabase = vi.fn(async () => {});
+      const env = { DATABASE_URL: "postgres://localhost/x" };
+      const out = await check({ env, fetch: stellar(TESTNET), pingDatabase });
+      expect(pingDatabase).toHaveBeenCalledWith(env.DATABASE_URL);
+      expect(out).toMatch(/PASS {2}Postgres +connected/);
     });
   });
 });

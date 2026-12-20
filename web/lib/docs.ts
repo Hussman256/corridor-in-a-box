@@ -49,6 +49,7 @@ pnpm lint        # eslint + prettier
 pnpm typecheck   # whole monorepo, one tsc pass
 pnpm test        # vitest: engine, manifest, money, sep31, stellar, service
 pnpm example     # run a payment end-to-end (mocked anchor + settle)
+pnpm cli doctor --live   # check your setup: env vars, manifests, Horizon, RPC, Postgres
 pnpm cli plan corridors/reference.corridor.yaml   # offline liveness check
 \`\`\`
 
