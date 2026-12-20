@@ -39,6 +39,7 @@
     "rate:collector": "tsx examples/run-rate-collector.ts",
     "rate:summary": "tsx examples/run-rate-summary.ts",
     "verify:settle": "tsx examples/verify-settle-leg.ts",
+    "verify:hashes": "tsx scripts/verify-published-hashes.ts",
     "verify:corridor": "tsx examples/verify-corridor.ts",
     "load-test": "tsx examples/load-test.ts",
     "verify:quote-expiry": "tsx examples/verify-quote-expiry.ts",

@@ -7,6 +7,10 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — published hashes are re-checked (#954)
+
+- `pnpm verify:hashes` re-reads every transaction hash in the docs, `contracts/deployments.json` and the published run history from Horizon. The `published-hashes` CI job runs it and fails on a hash that is missing, cut off or could not be checked.
+
 ### Added — threat model for signed receipts (#956)
 
 - `docs/threat-model.md` section 3.6 covers forgery, key compromise, replay, griefing and oracle manipulation for receipts, each marked mitigated, open or accepted.
