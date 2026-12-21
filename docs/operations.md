@@ -328,6 +328,24 @@ The push needs the workflow token to be allowed to write to the branch it runs
 on. If branch protection on `main` blocks that, allow `github-actions[bot]` or
 move the record to an unprotected data branch and read it from there.
 
+### `pnpm verify:hashes` — re-check every published hash
+
+Re-reads every transaction hash in the root and `docs/` Markdown,
+`contracts/deployments.json` and the JSON under `docs/` and `web/lib/generated/`
+from Horizon. CI's `published-hashes` job runs it on every PR and push to `main`.
+It exits 1 when a hash is missing, is cut off, or could not be checked after
+retries.
+
+- In Markdown, link the transaction (stellar.expert or Horizon) or write `tx` or
+  `transaction` before the hash on the same line. A bare hash is read as testnet;
+  one with no label is listed as not checked.
+- In JSON, the fields read are `txHash`, `txHashes`, `stellarTxHash`,
+  `stellarTransactionId` and their snake_case forms. An entry is testnet unless it
+  sits under a `public` key or beside `"network": "public"`.
+- `could not be checked` means Horizon did not answer: re-run the job.
+- If every testnet hash is missing at once, testnet was reset. Those claims can no
+  longer be verified, so replace them with a fresh run or remove them.
+
 ### `pnpm verify:crash-resume` — kill the service after settle
 
 ```bash
