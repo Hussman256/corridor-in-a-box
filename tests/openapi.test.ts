@@ -234,6 +234,7 @@ describe("openapi.yaml: the document", () => {
         "/payments/{key}",
         "/readyz",
         "/routes",
+        "/routes/compare",
       ].sort(),
     );
   });
@@ -348,7 +349,7 @@ describe("openapi.yaml: route() responses match the spec", () => {
         ]),
       },
     );
-    for (const path of ["/payments", "/routes"]) {
+    for (const path of ["/payments", "/routes", "/routes/compare"]) {
       const res = await s.route({
         method: "POST",
         path,
@@ -480,6 +481,93 @@ describe("openapi.yaml: route() responses match the spec", () => {
     const draining = await plan(s, ROUTES);
     expect(draining.status).toBe(503);
     check(draining, "/routes", "post");
+  });
+});
+
+describe("openapi.yaml: POST /routes/compare (#1030)", () => {
+  const planning: ServiceOptions["routePlanning"] = {
+    registry: {
+      serves: async () => true,
+      staleness: async () => 0,
+      tomlHash: async () => "hash",
+    },
+    adapterFor: () => createMockAdapter(),
+  };
+  const BODY = {
+    sourceAsset: "USDC",
+    amount: "100.00",
+    destinationCountry: "AR",
+    destinationCurrency: "ARS",
+  };
+  const compare = (s: ReturnType<typeof svc>, body: unknown) =>
+    s.route({ method: "POST", path: "/routes/compare", body });
+
+  it("200 with ranked options, with and without an arrival estimate, and rejected routes", async () => {
+    const res = await compare(svc({}, { routePlanning: planning }), BODY);
+    expect(res.status).toBe(200);
+    expect((res.body as { options: unknown[] }).options).toHaveLength(1);
+    check(res, "/routes/compare", "post");
+
+    const now = Date.now();
+    const runs = [60, 90, 120, 30, 45].map((s, i) => ({
+      anchor: "d.example",
+      at: now - (i + 1) * 60_000,
+      outcome: "success" as const,
+      durationMs: s * 1000,
+    }));
+    const timed = await compare(
+      svc({}, { routePlanning: { ...planning, runs: { listOutcomes: () => runs } } }),
+      BODY,
+    );
+    const [option] = (timed.body as { options: Array<{ estimatedArrival: unknown }> }).options;
+    expect(option!.estimatedArrival).toEqual({
+      seconds: 60,
+      basis: "median of 5 completed runs, last 30 d",
+    });
+    check(timed, "/routes/compare", "post");
+
+    const rejected = await compare(svc({}, { routePlanning: planning }), {
+      ...BODY,
+      sourceAsset: "EURC",
+    });
+    expect((rejected.body as { rejected: unknown[] }).rejected).toHaveLength(1);
+    check(rejected, "/routes/compare", "post");
+  });
+
+  it("400 for an invalid body, 422 for an invalid amount", async () => {
+    const s = svc({}, { routePlanning: planning });
+    const invalid = await compare(s, { ...BODY, destinationCurrency: "PESO" });
+    expect(invalid.status).toBe(400);
+    check(invalid, "/routes/compare", "post");
+    const amount = await compare(s, { ...BODY, amount: "-5" });
+    expect(amount.status).toBe(422);
+    check(amount, "/routes/compare", "post");
+  });
+
+  it("401 without a known key, 429 when the bucket is empty", async () => {
+    const denied = await compare(
+      svc({}, { routePlanning: planning, apiKeys: new Set(["k-secret"]) }),
+      BODY,
+    );
+    expect(denied.status).toBe(401);
+    check(denied, "/routes/compare", "post");
+    const limited = await compare(
+      svc({}, { routePlanning: planning, rateLimiter: { take: () => false } }),
+      BODY,
+    );
+    expect(limited.status).toBe(429);
+    check(limited, "/routes/compare", "post");
+  });
+
+  it("501 when planning is not configured, 503 while draining", async () => {
+    const unconfigured = await compare(svc(), BODY);
+    expect(unconfigured.status).toBe(501);
+    check(unconfigured, "/routes/compare", "post");
+    const s = svc({}, { routePlanning: planning });
+    await s.drain();
+    const draining = await compare(s, BODY);
+    expect(draining.status).toBe(503);
+    check(draining, "/routes/compare", "post");
   });
 });
 

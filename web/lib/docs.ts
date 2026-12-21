@@ -268,6 +268,7 @@ Body is a \`PaymentIntent\`:
 ## Other endpoints
 
 - \`POST /routes\` — plan and rank route options for a payment before paying.
+- \`POST /routes/compare\` — the same planner for wallets: \`sourceAsset\`, \`amount\`, \`destinationCountry\` and \`destinationCurrency\` in; ranked \`options\` (fees, estimated arrival) and \`rejected\` routes with their reasons out.
 - \`GET /payments/:key\` — current run state (scoped to authenticated tenant).
 - \`GET /healthz\` — liveness (public, unmetered).
 - \`GET /readyz\` — readiness: 200 when every check passes, 503 while draining or when one fails (public, unmetered).

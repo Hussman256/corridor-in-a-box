@@ -44,6 +44,7 @@
     "@corridor/engine": "workspace:*",
     "@corridor/adapter-kit": "workspace:*",
     "@corridor/probe": "workspace:*",
-    "@corridor/router": "workspace:*"
+    "@corridor/router": "workspace:*",
+    "zod": "^4.6.7"
   }
 }

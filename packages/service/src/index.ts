@@ -3,8 +3,8 @@
 // JSON in/out, sensible HTTP status mapping, optional API-key auth, a simple
 // in-memory rate limiter, optional signed payment-status webhooks, and a
 // request id that comes back on the response and goes into every log line and
-// audit entry the request produced. Zero runtime
-// dependencies — Node's built-in http.
+// audit entry the request produced. Node's built-in http; the one third-party
+// runtime dependency is Zod, which validates the POST /routes/compare body.
 //
 // The core is a pure `route()` you can unit-test without binding a socket;
 // `server()` is a thin node:http adapter around it.
@@ -47,7 +47,9 @@ import {
   type PaymentIntent,
 } from "@corridor/types";
 import {
+  compareRoutes,
   parseChosenRouteOption,
+  parseCompareRoutesBody,
   signRouteOption,
   verifyRouteOption,
   type ChosenRouteOption,
@@ -87,6 +89,21 @@ export type {
   WebhookOptions,
   WebhookPayload,
 } from "./webhooks";
+export {
+  MIN_ARRIVAL_RUNS,
+  compareRoutes,
+  compareRoutesBodySchema,
+  estimateArrival,
+  parseCompareRoutesBody,
+} from "./route-option";
+export type {
+  CompareBodyProblem,
+  CompareRoutesBody,
+  ComparedRouteOption,
+  EstimatedArrival,
+  RejectedRoute,
+  RouteComparison,
+} from "./route-option";
 export { keyDigest, ownerRewrites, parseApiKeys } from "./api-keys";
 export type { ApiKey, ApiKeyScope, ApiKeys, OwnerRewrite } from "./api-keys";
 export { planRoutes };
@@ -817,7 +834,12 @@ export interface Service {
 function requiredScope(method: string, path: string): ApiKeyScope {
   if (method === "GET") return "read";
   // Planning makes anchors issue firm quotes in our name, so it is part of paying.
-  if (method === "POST" && (path === "/payments" || path === "/routes")) return "pay";
+  if (
+    method === "POST" &&
+    (path === "/payments" || path === "/routes" || path === "/routes/compare")
+  ) {
+    return "pay";
+  }
   // Authorised by the anchor's signature, not by what the key may do.
   if (method === "POST" && path.startsWith("/callbacks/")) return "read";
   return "admin";
@@ -1149,6 +1171,65 @@ export function createService(options: ServiceOptions): Service {
         },
       );
       return { status: 200, body: plan };
+    }
+
+    // --- POST /routes/compare ---
+    // The same planner as POST /routes, for wallets and treasury apps: a body
+    // named in currency and country terms (validated with Zod), and an answer
+    // that lays every matching corridor side by side, the offered ones ranked
+    // with fees and an arrival estimate, the rest with the reason they were
+    // ruled out. Same auth (pay scope) and rate limit as /routes (#1030).
+    if (req.method === "POST" && path === "/routes/compare") {
+      if (draining) {
+        return { status: 503, body: { error: "draining" } };
+      }
+      if (!options.routePlanning) {
+        return {
+          status: 501,
+          body: {
+            error: "ROUTE_PLANNING_UNCONFIGURED",
+            message: "route planning is not configured on this service",
+          },
+        };
+      }
+      const parsed = parseCompareRoutesBody(req.body);
+      if (!parsed.ok) {
+        if (parsed.error.kind === "amount") {
+          return {
+            status: 422,
+            body: {
+              error: "AMOUNT_INVALID",
+              field: "amount",
+              message: "amount must be a positive decimal",
+            },
+          };
+        }
+        return {
+          status: 400,
+          body: {
+            error: "invalid route request",
+            field: parsed.error.field,
+            reason: parsed.error.reason,
+          },
+        };
+      }
+      const plan = await planRoutes(
+        parsed.value,
+        [...options.corridors.values()],
+        options.routePlanning,
+        {
+          ...(options.deps.health ? { health: options.deps.health } : {}),
+          ...(options.deps.unprovenMaxAmount !== undefined
+            ? { unprovenMaxAmount: options.deps.unprovenMaxAmount }
+            : {}),
+          now,
+        },
+      );
+      const body = await compareRoutes(parsed.value, plan, {
+        ...(options.routePlanning.runs ? { runs: options.routePlanning.runs } : {}),
+        now: now(),
+      });
+      return { status: 200, body };
     }
 
     // --- POST /callbacks/sep31/:corridorId ---

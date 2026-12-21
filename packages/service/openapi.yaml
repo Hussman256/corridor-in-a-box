@@ -266,6 +266,71 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Draining" }
+  /routes/compare:
+    post:
+      tags: [payments]
+      operationId: compareRoutes
+      summary: Compare every route for a payment, side by side
+      description: |
+        The same planner as `POST /routes`, for wallets and treasury apps. The body names the
+        payment in currency and country terms; the answer lays out every corridor whose
+        destination matches: `options`, ranked best first, each with its price label, what the
+        recipient gets, the anchor's stated fee and an arrival estimate; and `rejected`, the
+        rest, each with the reason it was ruled out (no fresh attestation, outside the lane's
+        amount limits, breaker open, no price in time, a label the policy excludes, …).
+
+        `fees` is null when the anchor's price did not state a fee: no fee is ever invented.
+        `estimatedArrival` is the median start-to-payout time of this business's own
+        successful runs on that anchor over the last 30 days, and is null until at least five
+        timed runs exist (or when the service has no run history configured).
+
+        Read-only at the anchors, exactly like `POST /routes`. Same scope (`pay`) and rate
+        limit. Answers 501 when route planning is not configured.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CompareRoutesRequest" }
+      responses:
+        "200":
+          description: Ranked options and rejected routes.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RouteComparison" }
+        "400":
+          description: The body is not a valid comparison request. `field` names the offending input.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvalidBody" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "422":
+          description: "`amount` is not a positive decimal."
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AmountInvalid" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "501":
+          description: Route planning is not configured on this service.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RoutePlanningUnconfigured" }
+        "503":
+          description: Draining.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Draining" }
   /payments/{key}:
     get:
       tags: [payments]
@@ -680,7 +745,9 @@ components:
       additionalProperties: false
       properties:
         error: { const: AMOUNT_INVALID }
-        field: { enum: [sourceAmount.amount, sourceAmount.asset] }
+        field:
+          description: "`amount` on `POST /routes/compare`; `sourceAmount.*` elsewhere."
+          enum: [sourceAmount.amount, sourceAmount.asset, amount]
         message: { type: string }
     RouteOptionInvalid:
       type: object
@@ -798,6 +865,129 @@ components:
         dropped:
           type: array
           items: { $ref: "#/components/schemas/DroppedRoute" }
+    CompareRoutesRequest:
+      type: object
+      required: [sourceAsset, amount, destinationCountry, destinationCurrency]
+      additionalProperties: false
+      properties:
+        sourceAsset:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: What the sender pays in, as manifests name it.
+          examples: [USDC]
+        amount:
+          type: string
+          description: A positive decimal string. Never a JSON number.
+          examples: ["100.00"]
+        destinationCountry:
+          type: string
+          pattern: "^[A-Za-z]{2}$"
+          description: ISO 3166-1 alpha-2. Compared case-insensitively.
+          examples: [NG]
+        destinationCurrency:
+          type: string
+          pattern: "^(iso4217:)?[A-Za-z]{3}$"
+          description: ISO 4217 code of the payout currency, with or without the `iso4217:` prefix.
+          examples: [NGN]
+        payoutMethod:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Accepted for RFC 0004; does not filter yet (no manifest declares one).
+        policy: { $ref: "#/components/schemas/RoutePolicy" }
+    EstimatedArrival:
+      type: object
+      required: [seconds, basis]
+      additionalProperties: false
+      properties:
+        seconds:
+          type: integer
+          minimum: 0
+          description: Median start-to-payout time of the counted runs.
+        basis:
+          type: string
+          examples: ["median of 12 completed runs, last 30 d"]
+    ComparedRouteOption:
+      type: object
+      required:
+        [
+          rank,
+          corridorId,
+          receivingDomain,
+          protocol,
+          price,
+          recipientGets,
+          fees,
+          reliability,
+          estimatedArrival,
+          reasons,
+        ]
+      additionalProperties: false
+      properties:
+        rank: { type: integer, minimum: 1, description: 1 is best. }
+        corridorId: { type: string }
+        receivingDomain: { type: string }
+        protocol: { enum: [sep31, sep6, wallet] }
+        price:
+          type: object
+          required: [label, rate]
+          additionalProperties: false
+          properties:
+            label: { $ref: "#/components/schemas/PriceLabel" }
+            rate: { type: string, description: Destination units per 1 source unit. }
+            quoteId: { type: string, description: "`locked` only." }
+            expiresAt: { type: integer, description: "`locked` only. Epoch ms." }
+            basis: { type: string, description: "`estimated` only." }
+        recipientGets: { $ref: "#/components/schemas/Money" }
+        fees:
+          description: The fee the anchor stated, or null when its price stated none.
+          oneOf:
+            - { $ref: "#/components/schemas/Money" }
+            - { type: "null" }
+        reliability: { type: number, minimum: 0, maximum: 1 }
+        estimatedArrival:
+          description: Null until enough timed runs exist. Never a guess.
+          oneOf:
+            - { $ref: "#/components/schemas/EstimatedArrival" }
+            - { type: "null" }
+        reasons:
+          type: array
+          items: { type: string }
+    RejectedRoute:
+      type: object
+      required: [corridorId, receivingDomain, protocol, reason]
+      additionalProperties: false
+      properties:
+        corridorId: { type: string }
+        receivingDomain: { type: string }
+        protocol: { type: string }
+        reason:
+          type: string
+          description: Why the route is not offered, in plain language.
+          examples: ["amount above max 5,000 USDC"]
+    RouteComparison:
+      type: object
+      required: [request, options, rejected]
+      additionalProperties: false
+      properties:
+        request:
+          type: object
+          description: The request as the planner read it (codes upper-cased).
+          required: [sourceAsset, amount, destinationCountry, destinationCurrency]
+          additionalProperties: false
+          properties:
+            sourceAsset: { type: string }
+            amount: { type: string }
+            destinationCountry: { type: string }
+            destinationCurrency: { type: string }
+        options:
+          type: array
+          description: Best first.
+          items: { $ref: "#/components/schemas/ComparedRouteOption" }
+        rejected:
+          type: array
+          items: { $ref: "#/components/schemas/RejectedRoute" }
     RoutePlanningUnconfigured:
       type: object
       required: [error, message]

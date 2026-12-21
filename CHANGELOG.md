@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — `POST /routes/compare` (#1030)
+
+- `@corridor/service` answers `POST /routes/compare`: send `sourceAsset`, `amount`, `destinationCountry` and `destinationCurrency` (validated with Zod) and get every matching corridor side by side: ranked `options` with the price label, what the recipient gets, the anchor's stated fee (null when it stated none) and an estimated arrival, and `rejected` routes with the reason each was ruled out. Same planner, `pay` scope and rate limit as `POST /routes`; documented in `openapi.yaml`.
+- The estimated arrival is the median payout time of at least five of this business's own timed, successful runs on that anchor in the last 30 days, read from the new optional `durationMs` on `ReliabilityRun` (`@corridor/router`). Without them it is null.
+
 ### Added — signed payment-status webhooks (#1031)
 
 - `@corridor/service` can push `payment.settled`, `payment.completed`, `payment.held` and `payment.failed` to one URL (`webhook` in `createService`, or `CORRIDOR_WEBHOOK_URL` and `CORRIDOR_WEBHOOK_SECRET` for `pnpm serve`). Each POST is signed with HMAC-SHA256 over `<timestamp>.<body>` in `X-Corridor-Signature`, carries an `eventId` that stays the same across retries, and is retried with bounded exponential backoff. The URL must pass the probes' SSRF check (public `https://` only), and redirects are never followed. `verifyWebhookSignature` checks a delivery on the receiving side.
