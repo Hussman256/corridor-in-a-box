@@ -274,6 +274,11 @@ Body is a \`PaymentIntent\`:
 - \`POST /callbacks/sep31/:corridorId\` — the receiving anchor's signed callback; wakes the reconcile loop for that transaction.
 - \`GET /metrics\` — Prometheus text exposition format (public, unmetered; served when \`metricsText\` is configured).
 
+Optional **payment-status webhooks** push \`payment.settled\`, \`payment.completed\`,
+\`payment.held\` and \`payment.failed\` to one public \`https://\` URL, signed with
+HMAC-SHA256 in \`X-Corridor-Signature\` and retried with bounded backoff; each carries
+an \`eventId\` to dedupe on. Check deliveries with \`verifyWebhookSignature\`.
+
 Optional bearer **API-key** auth and an in-memory **token-bucket** rate limiter
 are configured on the service context. For more than one replica, inject
 \`RedisTokenBucket\` so the limit holds fleet-wide. The full contract, with every

@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — signed payment-status webhooks (#1031)
+
+- `@corridor/service` can push `payment.settled`, `payment.completed`, `payment.held` and `payment.failed` to one URL (`webhook` in `createService`, or `CORRIDOR_WEBHOOK_URL` and `CORRIDOR_WEBHOOK_SECRET` for `pnpm serve`). Each POST is signed with HMAC-SHA256 over `<timestamp>.<body>` in `X-Corridor-Signature`, carries an `eventId` that stays the same across retries, and is retried with bounded exponential backoff. The URL must pass the probes' SSRF check (public `https://` only), and redirects are never followed. `verifyWebhookSignature` checks a delivery on the receiving side.
+- `@corridor/engine`: a new optional `paymentEvents` port (`PaymentStatusSink`) reports those four transitions. It is best-effort and never changes or delays a payment.
+
 ### Added — `corridor doctor` (#1033)
 
 - `corridor doctor` prints a PASS / WARN / FAIL checklist of the Node version, the manifests and the environment, never a secret's value, and exits 1 on any FAIL. `--live` also contacts Horizon and Soroban RPC, checking each serves `--network` (default testnet), and Postgres when `DATABASE_URL` is set.

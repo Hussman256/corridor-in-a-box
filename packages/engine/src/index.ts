@@ -155,6 +155,10 @@ export {
   type SettlementStrategy,
   type SettlementStrategyContext,
   type DepositInstructionsKind,
+  paymentStatusEventType,
+  type PaymentStatusEvent,
+  type PaymentStatusEventType,
+  type PaymentStatusSink,
 } from "./ports";
 export {
   quote,

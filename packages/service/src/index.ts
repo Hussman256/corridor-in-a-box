@@ -1,8 +1,9 @@
 // @corridor/service — a thin HTTP layer over the engine. The engine is a
 // library; this turns it into a service with the things a real endpoint needs:
 // JSON in/out, sensible HTTP status mapping, optional API-key auth, a simple
-// in-memory rate limiter, and a request id that comes back on the response and
-// goes into every log line and audit entry the request produced. Zero runtime
+// in-memory rate limiter, optional signed payment-status webhooks, and a
+// request id that comes back on the response and goes into every log line and
+// audit entry the request produced. Zero runtime
 // dependencies — Node's built-in http.
 //
 // The core is a pure `route()` you can unit-test without binding a socket;
@@ -24,6 +25,7 @@ import {
   type EngineDeps,
   type ExecuteOptions,
   type ListQuery,
+  type PaymentStatusSink,
   type StoredRun,
 } from "@corridor/engine";
 import {
@@ -63,8 +65,28 @@ import {
   type ApiKeyScope,
   type ApiKeys,
 } from "./api-keys";
+import { WebhookDispatcher, type WebhookOptions } from "./webhooks";
 
 export { signRouteOption, verifyRouteOption };
+export {
+  DEFAULT_WEBHOOK_TOLERANCE_SECONDS,
+  WEBHOOK_EVENT_ID_HEADER,
+  WEBHOOK_SIGNATURE_HEADER,
+  WEBHOOK_TIMESTAMP_HEADER,
+  WebhookDispatcher,
+  signWebhookPayload,
+  verifyWebhookSignature,
+  webhookBackoffMs,
+  webhookEventId,
+  webhookOptionsProblem,
+  webhookPayload,
+} from "./webhooks";
+export type {
+  VerifyWebhookInput,
+  WebhookDeliveryResult,
+  WebhookOptions,
+  WebhookPayload,
+} from "./webhooks";
 export { keyDigest, ownerRewrites, parseApiKeys } from "./api-keys";
 export type { ApiKey, ApiKeyScope, ApiKeys, OwnerRewrite } from "./api-keys";
 export { planRoutes };
@@ -170,6 +192,15 @@ export interface ServiceOptions {
    * never offers an anchor nobody has vouched for. See `RoutePlanningOptions`.
    */
   routePlanning?: RoutePlanningOptions;
+  /**
+   * Push payment-status events (`payment.settled`, `payment.completed`,
+   * `payment.held`, `payment.failed`) to one URL as HMAC-SHA256-signed POSTs,
+   * retried with bounded exponential backoff (#1031). The URL must pass the same
+   * SSRF check the probes use (`isSafeUrl`): public `https://` only.
+   * `createService` throws when it does not, like it does for bad API keys.
+   * Events from payments started through this service only.
+   */
+  webhook?: WebhookOptions;
 }
 
 /** Default cap on a buffered request body. A payment intent is well under 1 KiB. */
@@ -771,6 +802,12 @@ export interface Service {
   drain(): Promise<void>;
   /** Idempotency keys of the `execute()` calls still running right now. */
   inFlightKeys(): string[];
+  /**
+   * Resolves once every queued webhook delivery has been made or given up on.
+   * Resolves at once when `webhook` is not configured. Retries can take up to
+   * `maxAttempts` × `maxDelayMs`, so bound any wait on it at shutdown.
+   */
+  drainWebhooks(): Promise<void>;
 }
 
 /**
@@ -793,6 +830,17 @@ export function createService(options: ServiceOptions): Service {
     (options.rateLimit ? new TokenBucket(options.rateLimit, now) : undefined);
   const cbVerifier = new CallbackVerifier();
   if (options.apiKeys) assertApiKeys(options.apiKeys);
+  const webhooks = options.webhook
+    ? new WebhookDispatcher({
+        ...(options.deps.logger && { logger: options.deps.logger }),
+        ...options.webhook,
+      })
+    : undefined;
+  // The engine reports transitions to `paymentEvents`; keep any sink the caller
+  // already passed and add the webhook one beside it.
+  const engineDeps: EngineDeps = webhooks
+    ? { ...options.deps, paymentEvents: teeSinks(options.deps.paymentEvents, webhooks) }
+    : options.deps;
   const readinessTimeoutMs = options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
 
   // --- draining state --------------------------------------------------
@@ -1033,7 +1081,7 @@ export function createService(options: ServiceOptions): Service {
       // must not be able to claim another tenant's runs by asking.
       // The request id travels with it: every log line and audit entry the run
       // produces is stamped with the same id this response echoes.
-      const p = execute(paymentIntent, corridor, options.deps, {
+      const p = execute(paymentIntent, corridor, engineDeps, {
         ...(caller ? { owner: caller.owner, ownerAliases: caller.ownerAliases } : {}),
         requestId: ctx.requestId,
         ...(ctx.traceparent ? { traceparent: ctx.traceparent } : {}),
@@ -1328,7 +1376,31 @@ export function createService(options: ServiceOptions): Service {
     });
   }
 
-  return { route, server, drain, inFlightKeys: () => [...inFlight.keys()] };
+  return {
+    route,
+    server,
+    drain,
+    inFlightKeys: () => [...inFlight.keys()],
+    drainWebhooks: () => webhooks?.drain() ?? Promise.resolve(),
+  };
+}
+
+/** One sink that hands every event to both, so a configured webhook never displaces the caller's own sink. */
+function teeSinks(
+  first: PaymentStatusSink | undefined,
+  second: PaymentStatusSink,
+): PaymentStatusSink {
+  if (!first) return second;
+  return {
+    async notify(event) {
+      const results = await Promise.allSettled([
+        Promise.resolve().then(() => first.notify(event)),
+        Promise.resolve().then(() => second.notify(event)),
+      ]);
+      const failed = results.find((r) => r.status === "rejected");
+      if (failed) throw (failed as PromiseRejectedResult).reason;
+    },
+  };
 }
 
 /** Extract a bearer token from an Authorization header, if present. */

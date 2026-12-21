@@ -65,7 +65,12 @@ import type {
   SourceAnchorAdapter,
   TransactionStatus,
 } from "@corridor/adapter-kit";
-import { defaultStrategies } from "./ports";
+import {
+  defaultStrategies,
+  paymentStatusEventType,
+  type PaymentStatusEvent,
+  type PaymentStatusSink,
+} from "./ports";
 import { checkCompatibility } from "./compat";
 import { recordOwnPaymentRate } from "./own-payment-rate";
 import type { RateSampleRecorder } from "./rate-collector-sep38";
@@ -133,6 +138,13 @@ export interface EngineDeps {
   audit?: AuditSink;
   /** Best-effort operational alerts. Failures are logged and never alter a run. */
   alerting?: Alerting;
+  /**
+   * Best-effort payment-status notifications (#1031): one event when a run
+   * reaches `settled`, `completed`, `held` or `failed`. The engine never
+   * waits on it, and failures are logged and never alter a run. The service
+   * fills this in from `ServiceOptions.webhook`.
+   */
+  paymentEvents?: PaymentStatusSink;
   /** Counter/timing sink. Defaults to a no-op. */
   metrics?: Metrics;
   /** Maximum payment amount while a corridor has no fresh canary proof. Defaults to "10". */
@@ -1627,6 +1639,7 @@ async function emitTransition(
     metrics.increment("corridor.terminal", { state: run.state, corridor: run.corridorId });
   }
   await deps.audit?.record(entry);
+  notifyPaymentStatus(deps, run, at, safeError, links?.fallbackTo);
   if (run.state === "held" || run.state === "refund_pending") {
     try {
       const rawLastError = run.lastError ?? error;
@@ -1648,6 +1661,49 @@ async function emitTransition(
         ),
       });
     }
+  }
+}
+
+/**
+ * Hand a status event to `deps.paymentEvents` without waiting on it: a slow or
+ * broken sink must never hold up or change a payment.
+ */
+function notifyPaymentStatus(
+  deps: EngineDeps,
+  run: StoredRun,
+  at: number,
+  error: string | undefined,
+  fallbackTo: string | undefined,
+): void {
+  const sink = deps.paymentEvents;
+  const type = paymentStatusEventType(run.state);
+  if (!sink || !type) return;
+  const rawError =
+    run.state === "failed" || run.state === "held" ? (error ?? run.lastError) : undefined;
+  const event: PaymentStatusEvent = {
+    type,
+    idempotencyKey: run.idempotencyKey,
+    corridorId: run.corridorId,
+    state: run.state,
+    version: run.version,
+    at,
+    ...(run.owner !== undefined && { owner: run.owner }),
+    ...(run.stellarTxHash && { stellarTxHash: run.stellarTxHash }),
+    ...(rawError && { error: redactSecrets(rawError) }),
+    ...(fallbackTo && { fallbackTo }),
+  };
+  const warn = (e: unknown) =>
+    (deps.logger ?? silentLogger).log("warn", "corridor.payment_event_failed", {
+      corridorId: run.corridorId,
+      idempotencyKey: run.idempotencyKey,
+      type,
+      error: redactSecrets(e instanceof Error ? e.message : String(e)),
+    });
+  try {
+    const pending = sink.notify(event);
+    if (pending) pending.catch(warn);
+  } catch (e) {
+    warn(e);
   }
 }
 

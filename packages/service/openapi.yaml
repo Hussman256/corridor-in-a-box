@@ -344,6 +344,55 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+webhooks:
+  paymentStatus:
+    post:
+      operationId: paymentStatusWebhook
+      summary: A payment settled, completed, was held or failed
+      description: |
+        Sent to the URL configured as `webhook` in `createService` (`CORRIDOR_WEBHOOK_URL` in
+        `pnpm serve`) when a payment started through this service reaches `settled`,
+        `completed`, `held` or `failed`. The target must be a public `https://` URL.
+
+        Verify every delivery before trusting it: recompute
+        `HMAC-SHA256(secret, "<X-Corridor-Timestamp>.<raw body>")`, compare it with the
+        `v1=` value of `X-Corridor-Signature` in constant time, and reject a timestamp more
+        than five minutes old. `verifyWebhookSignature` from `@corridor/service` does this.
+
+        Delivery is at least once: a timeout, a network error, `408`, `425`, `429` or a `5xx`
+        is retried with exponential backoff (1 s, doubling, at most 60 s, six attempts by
+        default; `Retry-After` in seconds is honoured within that cap). Any other answer
+        ends delivery, and redirects are never followed. A retry carries the same `eventId`,
+        so dedupe on it. Pending events are held in memory and lost on restart, so treat
+        `GET /payments/{key}` as the source of truth.
+      parameters:
+        - name: x-corridor-signature
+          in: header
+          required: true
+          description: "`v1=` and the hex HMAC-SHA256 of `<timestamp>.<raw body>`."
+          schema: { type: string, pattern: "^v1=[0-9a-f]{64}$" }
+        - name: x-corridor-timestamp
+          in: header
+          required: true
+          description: Unix seconds when this attempt was signed.
+          schema: { type: string, pattern: "^[0-9]+$" }
+        - name: x-corridor-event-id
+          in: header
+          required: true
+          description: "The same value as `eventId` in the body."
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PaymentStatusWebhook" }
+      responses:
+        "2XX":
+          description: Received. Answer quickly and do the work afterwards.
+        "4XX":
+          description: "Refused. Not retried, except `408`, `425` and `429`."
+        "5XX":
+          description: Retried with backoff.
 components:
   securitySchemes:
     bearerAuth:
@@ -783,3 +832,39 @@ components:
             properties:
               name: { type: string }
               ok: { type: boolean }
+    PaymentStatusWebhook:
+      type: object
+      required: [eventId, type, createdAt, data]
+      additionalProperties: false
+      properties:
+        eventId:
+          type: string
+          pattern: "^evt_[0-9a-f]{32}$"
+          description: The same for every delivery of one state change. Dedupe on it.
+        type:
+          enum: [payment.settled, payment.completed, payment.held, payment.failed]
+        createdAt:
+          type: string
+          format: date-time
+          description: When the payment changed state.
+        data:
+          type: object
+          required: [idempotencyKey, corridorId, state, version]
+          additionalProperties: false
+          properties:
+            idempotencyKey: { type: string }
+            corridorId: { type: string }
+            state: { $ref: "#/components/schemas/CorridorState" }
+            version: { type: integer }
+            owner:
+              type: string
+              description: The tenant of the API key that started the payment.
+            stellarTxHash: { type: string }
+            error:
+              type: string
+              description: Why the payment failed or was held, with secrets redacted.
+            fallbackTo:
+              type: string
+              description: |
+                On a `payment.failed` that fell back to another route before any money moved,
+                the idempotency key of the run that carries the payment on.

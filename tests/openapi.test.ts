@@ -158,6 +158,40 @@ function svc(
 const post = (s: ReturnType<typeof svc>, body: unknown, headers?: Record<string, string>) =>
   s.route({ method: "POST", path: "/payments", body, headers });
 
+describe("openapi.yaml: the paymentStatus webhook (#1031)", () => {
+  it("describes the payload the dispatcher really sends", async () => {
+    const { webhookPayload } = await import("@corridor/service");
+    const schema =
+      SPEC.webhooks.paymentStatus.post.requestBody.content["application/json"].schema;
+    const validate = validator(schema);
+    const base = {
+      idempotencyKey: "p1",
+      corridorId: "test",
+      version: 4,
+      at: Date.UTC(2026, 11, 21),
+    };
+    for (const payload of [
+      webhookPayload({
+        ...base,
+        type: "payment.settled",
+        state: "settled",
+        stellarTxHash: "ab",
+      }),
+      webhookPayload({ ...base, type: "payment.completed", state: "completed", owner: "t" }),
+      webhookPayload({ ...base, type: "payment.held", state: "held", error: "mismatch" }),
+      webhookPayload({
+        ...base,
+        type: "payment.failed",
+        state: "failed",
+        fallbackTo: "p1:alt1",
+      }),
+    ]) {
+      const json = JSON.parse(JSON.stringify(payload));
+      expect(validate(json), JSON.stringify(validate.errors)).toBe(true);
+    }
+  });
+});
+
 describe("openapi.yaml: the document", () => {
   it("is OpenAPI 3.1 with unique operation ids and a response on every operation", () => {
     expect(SPEC.openapi).toBe("3.1.0");

@@ -1005,6 +1005,43 @@ To rotate the secret, set the new value and restart. Options signed with the old
 then fail with `INVALID_SIGNATURE`. They are short-lived, so a rotation only affects
 senders who were mid-checkout.
 
+### Payment-status webhooks
+
+A wallet backend can be told when its payments change state instead of polling
+`GET /payments/:key`. Set `CORRIDOR_WEBHOOK_URL` and `CORRIDOR_WEBHOOK_SECRET` for
+`pnpm serve` (`webhook: { url, secret }` in `createService`). The service then POSTs one
+event when a payment it started reaches `settled`, `completed`, `held` or `failed`
+(`payment.settled`, `payment.completed`, `payment.held`, `payment.failed`). The full
+shape is the `paymentStatus` webhook in `packages/service/openapi.yaml`.
+
+- **Target URL.** It must pass the same SSRF check the probes use (`isSafeUrl`): public
+  `https://` only, with no `localhost`, RFC 1918, link-local or cloud-metadata hosts.
+  Startup fails otherwise. Redirects are never followed. Like the probes, this checks the
+  hostname, not what it resolves to at connect time.
+- **Signature.** `X-Corridor-Signature: v1=<hex>` is HMAC-SHA256 of
+  `<X-Corridor-Timestamp>.<raw body>` under the secret. Each attempt is signed afresh, so a
+  late retry still passes a freshness check. Receivers should verify against the raw bytes,
+  compare in constant time and reject a timestamp more than 5 minutes off.
+  `verifyWebhookSignature` from `@corridor/service` does all three.
+- **Retries.** A timeout (10 s), a network error, `408`, `425`, `429` or `5xx` is retried
+  after 1 s, 2 s, 4 s and so on, capped at 60 s, for six attempts in all. A numeric
+  `Retry-After` is honoured within the cap. Any other answer ends delivery.
+- **Idempotency.** `eventId` is derived from the payment's idempotency key, run version and
+  event type, so every retry of one event carries the same id. Dedupe on it.
+- **What is sent.** The idempotency key, corridor, state, run version, the API key's tenant,
+  the settlement hash and, for `failed` and `held`, the redacted reason. Nothing about the
+  sender, the recipient or the amount.
+- **Limits.** Deliveries are queued in memory, at most 1000 at a time; past that, new events
+  are dropped and logged as `corridor.webhook.dropped`. A restart loses what was pending.
+  `GET /payments/:key` stays the source of truth, so a receiver that misses an event can
+  always catch up. A delivery that gives up is logged as `corridor.webhook.failed`, with
+  the target's host but never its path.
+- **Never on the money path.** The engine hands each event over without waiting, and a
+  receiver that is down, slow or broken cannot change or delay a payment.
+
+To rotate the secret, give the receiver both values (it may accept either), restart the
+service with the new one, then drop the old one from the receiver.
+
 ## 4. Database migrations
 
 The durable store needs two tables: `corridor_runs` (idempotency) and, if you
